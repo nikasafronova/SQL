@@ -246,3 +246,136 @@ PREPARE get_company_data FROM 'SELECT company_name, inn FROM companies WHERE com
 SET @id = 1;
 EXECUTE get_company_data USING @id;
 DEALLOCATE PREPARE get_company_data;
+-- Часть 3. Процедурные расширения SQL
+
+-- Создаем таблицу для статистики
+CREATE TABLE IF NOT EXISTS stats_table (
+    stat_id INT AUTO_INCREMENT PRIMARY KEY,
+    stat_date DATE,
+    avg_revenue DECIMAL(15,2),
+    sum_revenue DECIMAL(15,2),
+    max_profit DECIMAL(15,2),
+    min_profit DECIMAL(15,2)
+);
+DELIMITER //
+
+-- Процедура для средней выручки и суммы
+CREATE PROCEDURE CalcRevenueStats()
+BEGIN
+    DECLARE v_avg DECIMAL(15,2);
+    DECLARE v_sum DECIMAL(15,2);
+    
+    SELECT AVG(revenue), SUM(revenue) INTO v_avg, v_sum 
+    FROM financial_indicators;
+    
+    INSERT INTO stats_table (stat_date, avg_revenue, sum_revenue) 
+    VALUES (CURDATE(), v_avg, v_sum);
+END //
+
+-- Процедура для максимума и минимума прибыли
+CREATE PROCEDURE CalcProfitStats()
+BEGIN
+    DECLARE v_max DECIMAL(15,2);
+    DECLARE v_min DECIMAL(15,2);
+    
+    SELECT MAX(profit), MIN(profit) INTO v_max, v_min 
+    FROM financial_indicators;
+    
+    INSERT INTO stats_table (stat_date, max_profit, min_profit) 
+    VALUES (CURDATE(), v_max, v_min);
+END //
+
+DELIMITER ;
+DELIMITER //
+
+-- Функция: количество компаний в отрасли
+CREATE FUNCTION CountCompaniesInIndustry(ind_id INT) 
+RETURNS INT
+DETERMINISTIC
+BEGIN
+    DECLARE v_count INT;
+    
+    SELECT COUNT(*) INTO v_count 
+    FROM companies 
+    WHERE industry_id = ind_id;
+    
+    RETURN v_count;
+END //
+
+-- Функция: количество менеджеров в компании
+CREATE FUNCTION CountManagersInCompany(comp_id INT) 
+RETURNS INT
+DETERMINISTIC
+BEGIN
+    DECLARE v_count INT;
+    
+    SELECT COUNT(*) INTO v_count 
+    FROM managers 
+    WHERE company_id = comp_id;
+    
+    RETURN v_count;
+END //
+
+DELIMITER ;
+-- Добавляем колонку для счетчика менеджеров
+ALTER TABLE companies ADD COLUMN manager_count INT DEFAULT 0;
+DELIMITER //
+
+-- Триггер на добавление менеджера (счетчик +1)
+CREATE TRIGGER AfterManagerInsert
+AFTER INSERT ON managers
+FOR EACH ROW
+BEGIN
+    UPDATE companies 
+    SET manager_count = manager_count + 1 
+    WHERE company_id = NEW.company_id;
+END //
+
+-- Триггер на удаление менеджера (счетчик -1)
+CREATE TRIGGER AfterManagerDelete
+AFTER DELETE ON managers
+FOR EACH ROW
+BEGIN
+    UPDATE companies 
+    SET manager_count = manager_count - 1 
+    WHERE company_id = OLD.company_id;
+END //
+
+DELIMITER ;
+-- Создаем таблицу для резервной копии
+CREATE TABLE IF NOT EXISTS companies_backup (
+    company_id INT,
+    company_name VARCHAR(150)
+);
+
+DELIMITER //
+
+-- Процедура резервного копирования через курсор
+CREATE PROCEDURE BackupCompaniesWithCursor()
+BEGIN
+    DECLARE v_id INT;
+    DECLARE v_name VARCHAR(150);
+    
+    DECLARE done INT DEFAULT FALSE;
+    
+    DECLARE cur CURSOR FOR SELECT company_id, company_name FROM companies;
+    
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = TRUE;
+    
+    OPEN cur;
+    
+    read_loop: LOOP
+        FETCH cur INTO v_id, v_name;
+        
+        IF done THEN
+            LEAVE read_loop;
+        END IF;
+        
+        INSERT INTO companies_backup (company_id, company_name) 
+        VALUES (v_id, v_name);
+    END LOOP;
+    
+    CLOSE cur;
+END //
+
+DELIMITER ;
