@@ -379,3 +379,157 @@ BEGIN
 END //
 
 DELIMITER ;
+-- ==========================================
+-- ЧАСТЬ 4. АНАЛИТИКА ДАННЫХ
+-- ==========================================
+
+-- 1. Создание таблицы для импорта ("грязные" данные)
+CREATE TABLE IF NOT EXISTS raw_import (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    comp_name VARCHAR(150),
+    ind_name VARCHAR(100),
+    rev_str VARCHAR(50),
+    prof_str VARCHAR(50),
+    report_dt VARCHAR(50),
+    roa_val DECIMAL(8,2)
+);
+
+-- 2. Загрузка данных (имитация LOAD DATA)
+-- В данных специально оставлены ошибки для демонстрации очистки:
+-- дубликат Газпрома, пропуск (NULL) у КАМАЗа, выброс (ПАО Выброс)
+INSERT INTO raw_import (comp_name, ind_name, rev_str, prof_str, report_dt, roa_val) VALUES
+('ПАО Газпром', 'Нефтегаз', '11 673 000', '1 226 000', '2022-01-01', 5.30),
+('ПАО Газпром', 'Нефтегаз', '11 673 000', '1 226 000', '2022-01-01', 5.30), -- Дубликат
+('ПАО Сбербанк', 'Банковский', '4 500 000', '1 200 000', '2022-01-01', 3.00),
+('ПАО Норникель', 'Металлургия', '1 200 000', '300 000', '2022-01-01', 12.00),
+('ПАО КАМАЗ', 'Автомобилестроение', NULL, '5 000', '2022-01-01', 1.70), -- Пропуск
+('ПАО Роснефть', 'Нефтегаз', '8 500 000', '950 000', '2022-01-01', 5.30),
+('ПАО Лукойл', 'Нефтегаз', '7 800 000', '800 000', '2022-01-01', 5.00),
+('ПАО МТС', 'Телеком', '650 000', '55 000', '2022-01-01', 4.60),
+('ПАО Ростелеком', 'Телеком', '580 000', '42 000', '2022-01-01', 3.80),
+('ПАО Акрон', 'Химическая', '220 000', '35 000', '2022-01-01', 7.80),
+('ПАО ФосАгро', 'Химическая', '310 000', '48 000', '2022-01-01', 9.20),
+('ПАО Газпром', 'Нефтегаз', '10 500 000', '1 100 000', '2023-01-01', 4.80),
+('ПАО Сбербанк', 'Банковский', '4 800 000', '1 300 000', '2023-01-01', 3.10),
+('ПАО Норникель', 'Металлургия', '1 150 000', '280 000', '2023-01-01', 11.50),
+('ПАО КАМАЗ', 'Автомобилестроение', '160 000', '6 000', '2023-01-01', 1.90),
+('ПАО Роснефть', 'Нефтегаз', '8 800 000', '980 000', '2023-01-01', 5.30),
+('ПАО Лукойл', 'Нефтегаз', '8 100 000', '850 000', '2023-01-01', 5.20),
+('ПАО МТС', 'Телеком', '680 000', '58 000', '2023-01-01', 4.60),
+('ПАО Ростелеком', 'Телеком', '600 000', '45 000', '2023-01-01', 3.90),
+('ПАО Акрон', 'Химическая', '240 000', '38 000', '2023-01-01', 8.10),
+('ПАО ФосАгро', 'Химическая', '330 000', '52 000', '2023-01-01', 9.60),
+('ПАО Тест', 'Нефтегаз', '1 000 000', '100 000', '2024-01-01', 10.50),
+('ПАО Выброс', 'Нефтегаз', '1 000 000 000', '10 000', '2024-01-01', 99.99); -- Выброс
+
+-- ==========================================
+-- ОЧИСТКА И АНАЛИЗ
+-- ==========================================
+
+-- 3. Пропуски (COALESCE и IS NULL)
+SELECT comp_name, rev_str FROM raw_import WHERE rev_str IS NULL; 
+SELECT comp_name, COALESCE(rev_str, '0') AS revenue_fixed FROM raw_import;
+
+-- 4. Дубликаты (GROUP BY + HAVING)
+SELECT comp_name, ind_name, rev_str, report_dt, COUNT(*) as cnt
+FROM raw_import
+GROUP BY comp_name, ind_name, rev_str, report_dt
+HAVING COUNT(*) > 1;
+
+-- 5. Унификация данных через CASE
+-- Приводим разные написания отраслей к единому виду
+SELECT 
+    comp_name,
+    ind_name AS original_industry,
+    CASE 
+        WHEN ind_name IN ('Нефтегаз', 'нефтегаз', 'Нефть') THEN 'Нефтегаз'
+        WHEN ind_name IN ('Банковский', 'Банк') THEN 'Банковский сектор'
+        ELSE ind_name 
+    END AS unified_industry
+FROM raw_import;
+
+-- 6. Преобразование типов (CONVERT, REPLACE, STR_TO_DATE)
+-- Проверяем работу на переменной
+SET @clean_rev = (SELECT CONVERT(REPLACE('11 673 000', ' ', ''), DECIMAL(15,2)));
+SELECT @clean_rev;
+
+-- Создаем очищенную таблицу
+DROP TABLE IF EXISTS clean_data;
+CREATE TABLE clean_data AS
+SELECT 
+    id,
+    TRIM(comp_name) AS company_name,
+    CASE 
+        WHEN ind_name IN ('Нефтегаз', 'нефтегаз') THEN 'Нефтегаз'
+        WHEN ind_name IN ('Банковский', 'Банк') THEN 'Банковский сектор'
+        ELSE ind_name 
+    END AS industry_name,
+    CONVERT(REPLACE(rev_str, ' ', ''), DECIMAL(15,2)) AS revenue,
+    CONVERT(REPLACE(prof_str, ' ', ''), DECIMAL(15,2)) AS profit,
+    STR_TO_DATE(report_dt, '%Y-%m-%d') AS report_date,
+    roa_val
+FROM raw_import
+WHERE rev_str IS NOT NULL;
+
+-- 7. Поиск выбросов (ROA > 50 или выручка > 1 млрд)
+SELECT * FROM clean_data WHERE roa_val > 50.00 OR revenue > 1000000000;
+
+-- 8. Описательные статистики
+SELECT 
+    AVG(revenue) AS avg_revenue,
+    STDDEV(revenue) AS std_dev_revenue,
+    MAX(revenue) AS max_rev,
+    MIN(revenue) AS min_rev
+FROM clean_data;
+
+-- 9. Ранжирование (DENSE_RANK через WINDOW)
+SELECT 
+    company_name, 
+    revenue,
+    DENSE_RANK() OVER w AS rank_pos
+FROM clean_data
+WINDOW w AS (ORDER BY revenue DESC)
+ORDER BY rank_pos;
+
+-- 10. Разбивка на группы (NTILE через WINDOW)
+SELECT 
+    company_name, 
+    revenue,
+    NTILE(3) OVER w AS tile
+FROM clean_data
+WINDOW w AS (ORDER BY revenue DESC)
+ORDER BY tile, revenue DESC;
+
+-- 11. Смещение (LAG через CTE)
+WITH emp AS (
+    SELECT 
+        company_name, 
+        report_date, 
+        revenue,
+        LAG(revenue, 1) OVER w AS prev
+    FROM clean_data
+    WINDOW w AS (PARTITION BY company_name ORDER BY report_date)
+)
+SELECT 
+    company_name, 
+    report_date, 
+    revenue, 
+    prev,
+    ROUND((revenue - prev) * 100.0 / revenue, 2) AS diff_percent
+FROM emp
+ORDER BY company_name, report_date;
+
+-- 12. Скользящее среднее (ROWS BETWEEN)
+SELECT 
+    company_name, 
+    report_date, 
+    revenue,
+    ROUND(AVG(revenue) OVER w, 2) AS roll_avg
+FROM clean_data
+WINDOW w AS (
+    PARTITION BY company_name
+    ORDER BY report_date
+    ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING
+)
+ORDER BY company_name, report_date;
+
