@@ -246,50 +246,68 @@ PREPARE get_company_data FROM 'SELECT company_name, inn FROM companies WHERE com
 SET @id = 1;
 EXECUTE get_company_data USING @id;
 DEALLOCATE PREPARE get_company_data;
--- Часть 3. Процедурные расширения SQL
+-- ==========================================
+-- ЧАСТЬ 3. ПРОЦЕДУРНЫЕ РАСШИРЕНИЯ SQL
+-- ==========================================
 
--- Создаем таблицу для статистики
-CREATE TABLE IF NOT EXISTS stats_table (
+-- 1. СОЗДАНИЕ ТАБЛИЦЫ 
+CREATE TABLE IF NOT EXISTS Stats_Table (
     stat_id INT AUTO_INCREMENT PRIMARY KEY,
-    stat_date DATE,
+    log_date DATETIME NOT NULL,
     avg_revenue DECIMAL(15,2),
     sum_revenue DECIMAL(15,2),
     max_profit DECIMAL(15,2),
     min_profit DECIMAL(15,2)
 );
+
+-- ==========================================
+-- ПРОЦЕДУРЫ (PROCEDURE)
+-- ==========================================
+
+DROP PROCEDURE IF EXISTS sp_RevenueStats;
 DELIMITER //
 
--- Процедура для средней выручки и суммы
-CREATE PROCEDURE CalcRevenueStats()
+CREATE PROCEDURE sp_RevenueStats()
 BEGIN
     DECLARE v_avg DECIMAL(15,2);
     DECLARE v_sum DECIMAL(15,2);
     
-    SELECT AVG(revenue), SUM(revenue) INTO v_avg, v_sum 
-    FROM financial_indicators;
+    SELECT AVG(revenue), SUM(revenue) INTO v_avg, v_sum FROM financial_indicators;
     
-    INSERT INTO stats_table (stat_date, avg_revenue, sum_revenue) 
-    VALUES (CURDATE(), v_avg, v_sum);
+    INSERT INTO Stats_Table (log_date, avg_revenue, sum_revenue) 
+    VALUES (NOW(), v_avg, v_sum);
 END //
 
--- Процедура для максимума и минимума прибыли
-CREATE PROCEDURE CalcProfitStats()
+DELIMITER ;
+
+-- Вызов: CALL sp_RevenueStats(); SELECT * FROM Stats_Table;
+
+DROP PROCEDURE IF EXISTS sp_ProfitStats;
+DELIMITER //
+
+CREATE PROCEDURE sp_ProfitStats()
 BEGIN
     DECLARE v_max DECIMAL(15,2);
     DECLARE v_min DECIMAL(15,2);
     
-    SELECT MAX(profit), MIN(profit) INTO v_max, v_min 
-    FROM financial_indicators;
+    SELECT MAX(profit), MIN(profit) INTO v_max, v_min FROM financial_indicators;
     
-    INSERT INTO stats_table (stat_date, max_profit, min_profit) 
-    VALUES (CURDATE(), v_max, v_min);
+    INSERT INTO Stats_Table (log_date, max_profit, min_profit) 
+    VALUES (NOW(), v_max, v_min);
 END //
 
 DELIMITER ;
+
+-- Вызов: CALL sp_ProfitStats(); SELECT * FROM Stats_Table;
+
+
+-- ФУНКЦИИ 
+
+
+DROP FUNCTION IF EXISTS fn_CountByCondition;
 DELIMITER //
 
--- Функция: количество компаний в отрасли
-CREATE FUNCTION CountCompaniesInIndustry(ind_id INT) 
+CREATE FUNCTION fn_CountByCondition(p_industry_id INT) 
 RETURNS INT
 DETERMINISTIC
 BEGIN
@@ -297,13 +315,19 @@ BEGIN
     
     SELECT COUNT(*) INTO v_count 
     FROM companies 
-    WHERE industry_id = ind_id;
+    WHERE industry_id = p_industry_id;
     
     RETURN v_count;
 END //
 
--- Функция: количество менеджеров в компании
-CREATE FUNCTION CountManagersInCompany(comp_id INT) 
+DELIMITER ;
+
+-- Вызов: SELECT fn_CountByCondition(1) AS 'Компаний в Нефтегазе';
+
+DROP FUNCTION IF EXISTS fn_CountManagers;
+DELIMITER //
+
+CREATE FUNCTION fn_CountManagers(p_company_id INT) 
 RETURNS INT
 DETERMINISTIC
 BEGIN
@@ -311,77 +335,113 @@ BEGIN
     
     SELECT COUNT(*) INTO v_count 
     FROM managers 
-    WHERE company_id = comp_id;
+    WHERE company_id = p_company_id;
     
     RETURN v_count;
 END //
 
 DELIMITER ;
--- Добавляем колонку для счетчика менеджеров
-ALTER TABLE companies ADD COLUMN manager_count INT DEFAULT 0;
+
+-- Вызов: SELECT fn_CountManagers(1) AS 'Менеджеров у Газпрома';
+
+
+-- ТРИГГЕРЫ (TRIGGER)
+
+
+-- 1. Сначала создаем таблицу для счетчика
+CREATE TABLE IF NOT EXISTS Company_Stats (
+    stat_name VARCHAR(50) PRIMARY KEY,
+    stat_value INT
+);
+
+-- 2. Заполняем начальным значением
+INSERT INTO Company_Stats (stat_name, stat_value) 
+SELECT 'total_managers', COUNT(*) FROM managers;
+
+-- 3. Триггер на добавление
+DROP TRIGGER IF EXISTS trg_AfterInsertManager;
 DELIMITER //
 
--- Триггер на добавление менеджера (счетчик +1)
-CREATE TRIGGER AfterManagerInsert
+CREATE TRIGGER trg_AfterInsertManager
 AFTER INSERT ON managers
 FOR EACH ROW
 BEGIN
-    UPDATE companies 
-    SET manager_count = manager_count + 1 
-    WHERE company_id = NEW.company_id;
-END //
-
--- Триггер на удаление менеджера (счетчик -1)
-CREATE TRIGGER AfterManagerDelete
-AFTER DELETE ON managers
-FOR EACH ROW
-BEGIN
-    UPDATE companies 
-    SET manager_count = manager_count - 1 
-    WHERE company_id = OLD.company_id;
+    UPDATE Company_Stats 
+    SET stat_value = stat_value + 1 
+    WHERE stat_name = 'total_managers';
 END //
 
 DELIMITER ;
--- Создаем таблицу для резервной копии
-CREATE TABLE IF NOT EXISTS companies_backup (
-    company_id INT,
-    company_name VARCHAR(150)
-);
 
+-- 4. Триггер на удаление
+DROP TRIGGER IF EXISTS trg_AfterDeleteManager;
 DELIMITER //
 
--- Процедура резервного копирования через курсор
-CREATE PROCEDURE BackupCompaniesWithCursor()
+CREATE TRIGGER trg_AfterDeleteManager
+AFTER DELETE ON managers
+FOR EACH ROW
+BEGIN
+    UPDATE Company_Stats 
+    SET stat_value = stat_value - 1 
+    WHERE stat_name = 'total_managers';
+END //
+
+DELIMITER ;
+
+-- Проверка триггеров:
+-- INSERT INTO managers (full_name, position, company_id) VALUES ('Тест', 'Директор', 1);
+-- SELECT * FROM Company_Stats;
+-- DELETE FROM managers WHERE full_name = 'Тест';
+
+
+-- КУРСОРЫ (CURSOR)
+
+
+-- 1. Создаем таблицу для бэкапа
+CREATE TABLE IF NOT EXISTS Companies_Backup (
+    company_id INT PRIMARY KEY,
+    company_name VARCHAR(150),
+    inn VARCHAR(12)
+);
+
+-- 2. Процедура с курсором
+DROP PROCEDURE IF EXISTS sp_BackupCompanies;
+DELIMITER //
+
+CREATE PROCEDURE sp_BackupCompanies()
 BEGIN
     DECLARE v_id INT;
     DECLARE v_name VARCHAR(150);
-    
+    DECLARE v_inn VARCHAR(12);
     DECLARE done INT DEFAULT FALSE;
     
-    DECLARE cur CURSOR FOR SELECT company_id, company_name FROM companies;
-    
+    DECLARE cur CURSOR FOR 
+        SELECT company_id, company_name, inn FROM companies;
+        
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = TRUE;
-    
+
     OPEN cur;
     
     read_loop: LOOP
-        FETCH cur INTO v_id, v_name;
+        FETCH cur INTO v_id, v_name, v_inn;
         
         IF done THEN
             LEAVE read_loop;
         END IF;
         
-        INSERT INTO companies_backup (company_id, company_name) 
-        VALUES (v_id, v_name);
+        INSERT INTO Companies_Backup (company_id, company_name, inn) 
+        VALUES (v_id, v_name, v_inn);
     END LOOP;
     
     CLOSE cur;
 END //
 
 DELIMITER ;
--- ==========================================
+
+-- Вызов: CALL sp_BackupCompanies(); SELECT * FROM Companies_Backup;
+
 -- ЧАСТЬ 4. АНАЛИТИКА ДАННЫХ
--- ==========================================
+
 
 -- 1. Создание таблицы для импорта ("грязные" данные)
 CREATE TABLE IF NOT EXISTS raw_import (
@@ -422,9 +482,8 @@ INSERT INTO raw_import (comp_name, ind_name, rev_str, prof_str, report_dt, roa_v
 ('ПАО Тест', 'Нефтегаз', '1 000 000', '100 000', '2024-01-01', 10.50),
 ('ПАО Выброс', 'Нефтегаз', '1 000 000 000', '10 000', '2024-01-01', 99.99); -- Выброс
 
--- ==========================================
 -- ОЧИСТКА И АНАЛИЗ
--- ==========================================
+
 
 -- 3. Пропуски (COALESCE и IS NULL)
 SELECT comp_name, rev_str FROM raw_import WHERE rev_str IS NULL; 
