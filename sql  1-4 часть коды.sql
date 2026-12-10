@@ -261,9 +261,9 @@ CREATE TABLE IF NOT EXISTS Stats_Table (
 );
 
 -- ==========================================
--- ПРОЦЕДУРЫ (PROCEDURE)
+-- ПРОЦЕДУРЫ (PROCEDURE) = сохраненный набор команд
 -- ==========================================
-
+--удаляем старые данные (таблицу) чтобы создать новую
 DROP PROCEDURE IF EXISTS sp_RevenueStats;
 DELIMITER //
 
@@ -301,18 +301,20 @@ DELIMITER ;
 -- Вызов: CALL sp_ProfitStats(); SELECT * FROM Stats_Table;
 
 
--- ФУНКЦИИ 
+-- ФУНКЦИИ = возвращает одно значение
 
 
 DROP FUNCTION IF EXISTS fn_CountByCondition;
 DELIMITER //
-
+--выдает кол-во компаний в нефтегазе
 CREATE FUNCTION fn_CountByCondition(p_industry_id INT) 
 RETURNS INT
-DETERMINISTIC
+DETERMINISTIC 
+-- при одинаковых входных данных функция всегда вернет одинаковый результат
 BEGIN
-    DECLARE v_count INT;
-    
+    --локальная перемнная для результата
+    DECLARE v_count INT; 
+    --считает кол-во компаний, у которых номер отрасли совпадает с тем, что я передала 
     SELECT COUNT(*) INTO v_count 
     FROM companies 
     WHERE industry_id = p_industry_id;
@@ -345,7 +347,7 @@ DELIMITER ;
 -- Вызов: SELECT fn_CountManagers(1) AS 'Менеджеров у Газпрома';
 
 
--- ТРИГГЕРЫ (TRIGGER)
+-- ТРИГГЕРЫ (TRIGGER) = срабатыевает сам, когда происходит какое-то событие (п: добавление новой записи в таблицу)
 
 
 -- 1. Сначала создаем таблицу для счетчика
@@ -358,12 +360,13 @@ CREATE TABLE IF NOT EXISTS Company_Stats (
 INSERT INTO Company_Stats (stat_name, stat_value) 
 SELECT 'total_managers', COUNT(*) FROM managers;
 
--- 3. Триггер на добавление
+-- 3. Триггер после добавления новой строки
 DROP TRIGGER IF EXISTS trg_AfterInsertManager;
 DELIMITER //
 
 CREATE TRIGGER trg_AfterInsertManager
 AFTER INSERT ON managers
+-- триггер будет срабатывать на каждую новую строку 
 FOR EACH ROW
 BEGIN
     UPDATE Company_Stats 
@@ -394,12 +397,12 @@ DELIMITER ;
 -- DELETE FROM managers WHERE full_name = 'Тест';
 
 
--- КУРСОРЫ (CURSOR)
+-- КУРСОРЫ (CURSOR) = способ обработать строки из таблицы по одной в цикле. Позволяет взять перую строку, сделать действие и взять другую строку.
 
 
--- 1. Создаем таблицу для бэкапа
+-- 1. Создаем таблицу 
 CREATE TABLE IF NOT EXISTS Companies_Backup (
-    company_id INT PRIMARY KEY,
+    company_id INT PRIMARY KEY,63
     company_name VARCHAR(150),
     inn VARCHAR(12)
 );
@@ -414,21 +417,21 @@ BEGIN
     DECLARE v_name VARCHAR(150);
     DECLARE v_inn VARCHAR(12);
     DECLARE done INT DEFAULT FALSE;
-    
+    -- берем данные из таблицы компании и перебираем по одной строке
     DECLARE cur CURSOR FOR 
         SELECT company_id, company_name, inn FROM companies;
-        
+    -- когда дойдет до конца
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = TRUE;
-
+   --открываем курсор для перебора
     OPEN cur;
-    
+    --цикл запускается
     read_loop: LOOP
         FETCH cur INTO v_id, v_name, v_inn;
         
         IF done THEN
             LEAVE read_loop;
         END IF;
-        
+        --если строки есть, вставляем в таблицу-копию
         INSERT INTO Companies_Backup (company_id, company_name, inn) 
         VALUES (v_id, v_name, v_inn);
     END LOOP;
@@ -443,7 +446,7 @@ DELIMITER ;
 -- ЧАСТЬ 4. АНАЛИТИКА ДАННЫХ
 
 
--- 1. Создание таблицы для импорта ("грязные" данные)
+-- 1. Создание таблицы для импорта ("грязные" данные - с ошибками)
 CREATE TABLE IF NOT EXISTS raw_import (
     id INT AUTO_INCREMENT PRIMARY KEY,
     comp_name VARCHAR(150),
@@ -487,16 +490,18 @@ INSERT INTO raw_import (comp_name, ind_name, rev_str, prof_str, report_dt, roa_v
 
 -- 3. Пропуски (COALESCE и IS NULL)
 SELECT comp_name, rev_str FROM raw_import WHERE rev_str IS NULL; 
+--заменяем пропуски на 0
 SELECT comp_name, COALESCE(rev_str, '0') AS revenue_fixed FROM raw_import;
 
 -- 4. Дубликаты (GROUP BY + HAVING)
 SELECT comp_name, ind_name, rev_str, report_dt, COUNT(*) as cnt
 FROM raw_import
 GROUP BY comp_name, ind_name, rev_str, report_dt
+--оставляем только те, где кол-во строк больше одной
 HAVING COUNT(*) > 1;
 
 -- 5. Унификация данных через CASE
--- Приводим разные написания отраслей к единому виду
+-- Приводим разные написания отраслей к единому виду, чтобы при групппировке не сичтались разными отраслями.
 SELECT 
     comp_name,
     ind_name AS original_industry,
@@ -507,12 +512,12 @@ SELECT
     END AS unified_industry
 FROM raw_import;
 
--- 6. Преобразование типов (CONVERT, REPLACE, STR_TO_DATE)
+-- 6. Преобразование типов (CONVERT, REPLACE, STR_TO_DATE) = из текста в числа и даты
 -- Проверяем работу на переменной
 SET @clean_rev = (SELECT CONVERT(REPLACE('11 673 000', ' ', ''), DECIMAL(15,2)));
 SELECT @clean_rev;
 
--- Создаем очищенную таблицу
+-- Создаем чистую таблицу
 DROP TABLE IF EXISTS clean_data;
 CREATE TABLE clean_data AS
 SELECT 
@@ -528,6 +533,7 @@ SELECT
     STR_TO_DATE(report_dt, '%Y-%m-%d') AS report_date,
     roa_val
 FROM raw_import
+-- строку с null убираем так как без выручки ничего нельзя проанализировать.
 WHERE rev_str IS NOT NULL;
 
 -- 7. Поиск выбросов (ROA > 50 или выручка > 1 млрд)
@@ -540,11 +546,12 @@ SELECT
     MAX(revenue) AS max_rev,
     MIN(revenue) AS min_rev
 FROM clean_data;
-
--- 9. Ранжирование (DENSE_RANK через WINDOW)
+--ОКОННЫЕ ФУНКЦИИ
+-- 9. Ранжирование (DENSE_RANK через WINDOW) = считают что-то и добавляют новое значение к строке
 SELECT 
     company_name, 
     revenue,
+    -- присваивает каждой компании ранг по выручке
     DENSE_RANK() OVER w AS rank_pos
 FROM clean_data
 WINDOW w AS (ORDER BY revenue DESC)
@@ -554,17 +561,20 @@ ORDER BY rank_pos;
 SELECT 
     company_name, 
     revenue,
+    --делит все компании на 3 равные группы
     NTILE(3) OVER w AS tile
 FROM clean_data
 WINDOW w AS (ORDER BY revenue DESC)
 ORDER BY tile, revenue DESC;
 
--- 11. Смещение (LAG через CTE)
+-- 11. Смещение (LAG через CTE) = берет значение из предыдущей строки (чтобы сравнить выручку за несколкьо лет)
+--with - временная таблица
 WITH emp AS (
     SELECT 
         company_name, 
         report_date, 
         revenue,
+    --берем выручку и подтягиваем к ней значение из предыдущей строки
         LAG(revenue, 1) OVER w AS prev
     FROM clean_data
     WINDOW w AS (PARTITION BY company_name ORDER BY report_date)
@@ -574,11 +584,12 @@ SELECT
     report_date, 
     revenue, 
     prev,
+    --считаем разницу в процентах
     ROUND((revenue - prev) * 100.0 / revenue, 2) AS diff_percent
 FROM emp
 ORDER BY company_name, report_date;
 
--- 12. Скользящее среднее (ROWS BETWEEN)
+-- 12. Скользящее среднее (ROWS BETWEEN) = среднее не по всей таблице (только по "окну", п:текущая или соседняя строка)
 SELECT 
     company_name, 
     report_date, 
@@ -588,6 +599,7 @@ FROM clean_data
 WINDOW w AS (
     PARTITION BY company_name
     ORDER BY report_date
+    --берем одну строку до текущей и одну после, считаем для них среднее.
     ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING
 )
 ORDER BY company_name, report_date;
